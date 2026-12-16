@@ -1,4 +1,5 @@
 # docker compose up -d                  HDFS, Spark, historique et Jupyter
+# docker compose logs -f lichess-init   Suivre le téléchargement et l'import Lichess
 # docker compose up -d --scale spark-worker=2   Pour comparer 1 et 2 workers
 # docker compose --profile realtime up -d   Avec Kafka pour les flux en temps réel
 # docker compose exec jupyter jupyter server list   Jeton de connexion à Jupyter
@@ -49,7 +50,6 @@ services:
       - "127.0.0.1:9880:9870"
     volumes:
       - namenode:/hadoop/dfs/name
-      - downloads:/downloads # Fichiers du futur init.sh avant hdfs dfs -put
     healthcheck:
       # Attendre les deux DataNodes et la fin du mode lecture seule.
       test:
@@ -80,10 +80,27 @@ services:
     platform: linux/amd64
     environment: *hadoop
     depends_on:
+      datanode-1:
+        condition: service_started
+      datanode-2:
+        condition: service_started
       namenode:
         condition: service_healthy
     command: ["hdfs", "dfs", "-mkdir", "-p", "/chess/raw", "/chess/processed",
               "/chess/analytics", "/chess/spark-events", "/chess/checkpoints"]
+
+  lichess-init:
+    image: bde2020/hadoop-base:2.0.0-hadoop3.2.1-java8
+    platform: linux/amd64
+    environment: *hadoop
+    depends_on:
+      hdfs-init:
+        condition: service_completed_successfully
+    volumes:
+      - ./init.sh:/usr/local/bin/lichess-init.sh:ro
+      # Environ 93 Go pour l'archive et ses deux répliques HDFS.
+      - downloads:/downloads
+    command: ["bash", "/usr/local/bin/lichess-init.sh"]
 
   spark-master:
     <<: *spark
