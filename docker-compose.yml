@@ -98,7 +98,7 @@ services:
         condition: service_completed_successfully
     volumes:
       - ./init.sh:/usr/local/bin/lichess-init.sh:ro
-      # Environ 93 Go pour l'archive et ses deux répliques HDFS.
+      # Un seul Parquet temporaire (~1 Go), plus 125 Go pour les deux copies HDFS.
       - downloads:/downloads
     command: ["bash", "/usr/local/bin/lichess-init.sh"]
 

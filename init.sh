@@ -1,44 +1,61 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-archive=lichess_db_standard_rated_2026-11.pgn.zst
-url="https://database.lichess.org/standard/$archive"
-expected_bytes=30885485643
-expected_sha256=6e38c29d29932374257debcf3cf8aab1c19d4aa4f5cccb798a370b9771530774
-local_archive="/downloads/$archive"
-partial_archive="$local_archive.part"
-hdfs_archive="/chess/raw/$archive"
+# Version fixe du dataset pour retrouver les mêmes 62 fichiers à chaque lancement.
+repo=https://huggingface.co/datasets/Lichess/standard-chess-games
+revision=de4e636eddf568a9394cc01fb0b9e1da04a6babf
+partition=year=2025/month=09
+dest="/chess/raw/$partition"
+cd /downloads
 
-if hdfs dfs -test -e "$hdfs_archive"; then
-    actual_bytes=$(hdfs dfs -stat '%b' "$hdfs_archive")
-    if [[ "$actual_bytes" != "$expected_bytes" ]]; then
-        printf 'Taille inattendue dans HDFS pour %s (%s octets). Import arrêté.\n' \
-            "$hdfs_archive" "$actual_bytes" >&2
+hdfs dfs -mkdir -p "$dest"
+# Une seule liste évite de démarrer une JVM Hadoop par fichier déjà importé.
+listing=$(hdfs dfs -ls "$dest")
+declare -A sizes=()
+while read -r bytes path; do
+    sizes["${path##*/}"]=$bytes
+done < <(awk '$1 ~ /^-/ {print $5, $NF}' <<< "$listing")
+
+for ((i=0; i<62; i++)); do
+    printf -v file 'train-%05d-of-00062.parquet' "$i"
+    part="$file.part"
+    printf '[%d/62] %s\n' "$((i+1))" "$file"
+
+    # Le pointeur Git LFS contient la taille et le SHA-256 du fichier original.
+    pointer=$(curl -fsSL --retry 3 "$repo/raw/$revision/data/$partition/$file")
+    bytes=$(awk '$1 == "size" {print $2}' <<< "$pointer")
+    sha=$(sed -n 's/^oid sha256://p' <<< "$pointer")
+    if ! [[ $bytes =~ ^[1-9][0-9]*$ && $sha =~ ^[0-9a-f]{64}$ ]]; then
+        echo "Métadonnées LFS invalides pour $file" >&2
         exit 1
     fi
-    printf 'Archive déjà présente dans HDFS sous %s\n' "$hdfs_archive"
-    exit 0
-fi
 
-if [[ ! -f "$local_archive" ]]; then
-    if [[ ! -f "$partial_archive" ]] || [[ $(stat -c '%s' "$partial_archive") != "$expected_bytes" ]]; then
-        curl --fail --location --show-error --continue-at - --output "$partial_archive" "$url"
+    if [[ -n ${sizes[$file]:-} ]]; then
+        if [[ ${sizes[$file]} != "$bytes" ]]; then
+            echo "Taille incorrecte dans HDFS pour $file, fichier conservé." >&2
+            exit 1
+        fi
+        echo "Déjà importé."
+        continue
     fi
-    archive_to_check="$partial_archive"
-else
-    archive_to_check="$local_archive"
-fi
 
-if ! printf '%s  %s\n' "$expected_sha256" "$archive_to_check" | sha256sum -c -; then
-    printf 'Archive invalide. Supprimer %s puis relancer le service.\n' "$archive_to_check" >&2
-    exit 1
-fi
-if [[ "$archive_to_check" == "$partial_archive" ]]; then
-    mv -- "$partial_archive" "$local_archive"
-fi
+    if [[ ! -f $part || $(stat -c %s "$part") != "$bytes" ]]; then
+        curl -fsSL --retry 3 --continue-at - --output "$part" \
+            "$repo/resolve/$revision/data/$partition/$file?download=true"
+    fi
+    if ! printf '%s  %s\n' "$sha" "$part" | sha256sum -c -; then
+        echo "Fichier corrompu, relancer lichess-init pour le télécharger à nouveau." >&2
+        rm -- "$part"
+        exit 1
+    fi
 
-# Hadoop publie le fichier final après le transfert via son fichier temporaire.
-hdfs dfs -rm -f "$hdfs_archive._COPYING_"
-hdfs dfs -put "$local_archive" "$hdfs_archive"
-[[ $(hdfs dfs -stat '%b' "$hdfs_archive") == "$expected_bytes" ]]
-printf 'Archive importée dans HDFS sous %s\n' "$hdfs_archive"
+    # Hadoop renomme son fichier temporaire uniquement à la fin de la copie.
+    if [[ -n ${sizes[$file._COPYING_]:-} ]]; then
+        hdfs dfs -rm -f "$dest/$file._COPYING_"
+    fi
+    hdfs dfs -put "$part" "$dest/$file"
+    [[ $(hdfs dfs -stat '%b' "$dest/$file") == "$bytes" ]]
+    rm -- "$part"
+done
+
+echo "Import terminé : 62 fichiers Parquet dans $dest"
