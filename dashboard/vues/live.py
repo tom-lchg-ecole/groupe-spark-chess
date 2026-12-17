@@ -105,8 +105,13 @@ def live():
                 "Vérifiez les logs : `docker compose logs -f tv-producer`")
         return
     if not with_predictions:
-        st.warning("Coups reçus de Lichess TV, mais pas encore de prédictions : lancez le job "
-                   "`live_explorer.py` (commande dans le README).")
+        st.warning("Les coups de Lichess TV arrivent, mais **aucune prédiction** n'a été publiée "
+                   "dans Kafka : le job `live_explorer.py` ne tourne pas ou s'est arrêté. "
+                   "Il a besoin de la table `/chess/analytics/explorer_top`, calculée par "
+                   "`build_explorer.py` (environ 16 minutes) :\n\n"
+                   "`docker compose exec spark-master spark-submit "
+                   "/home/jovyan/work/jobs/build_explorer.py --fraction 0.05 --full-from 2200`\n\n"
+                   "puis relancez `live_explorer.py` (commande dans le README) et laissez-le tourner.")
 
     messages.sort(key=lambda m: m.get("received_at") or 0)
     current_id = messages[-1]["game_id"]
@@ -145,7 +150,12 @@ def live():
             st.caption(f"D'après {fr(now.get('position_games') or 0)} parties, "
                        f"{SOURCES.get(now.get('source'), '')}.")
         elif with_predictions:
-            st.info("Position absente de la base : la partie est sortie des ouvertures connues.")
+            known = [e["ply"] for e in events if e.get("top_moves")]
+            last = f" Dernière position connue : demi-coup {known[-1]}." if known else ""
+            st.info("Position absente de la base : la table de l'explorer ne couvre que les "
+                    f"24 premiers demi-coups des parties du dataset.{last}")
+        st.caption(f"Positions trouvées dans la base pour cette partie : "
+                   f"{sum(1 for e in events if e.get('top_moves'))} sur {len(events)}.")
 
         total, hits = prediction_score(events)
         if total:

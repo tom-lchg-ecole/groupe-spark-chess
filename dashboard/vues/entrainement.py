@@ -71,7 +71,8 @@ def training_table(rows, height=None):
     })
     table["Fréquence"] = table["Fréquence"].map(pct)
     table["Score"] = table["Score"].map(pct)
-    st.dataframe(table, hide_index=True, width="stretch", height=height)
+    # Streamlit 1.68 refuse height=None : "auto" laisse le tableau prendre sa hauteur naturelle.
+    st.dataframe(table, hide_index=True, width="stretch", height=height or "auto")
 
 
 def explain_ranking(san, found, leader, total_games):
