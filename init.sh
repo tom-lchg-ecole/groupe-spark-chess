@@ -6,6 +6,8 @@ repo=https://huggingface.co/datasets/Lichess/standard-chess-games
 revision=de4e636eddf568a9394cc01fb0b9e1da04a6babf
 partition=year=2025/month=09
 dest="/chess/raw/$partition"
+# Le mois complet (62 fichiers, 125 Go répliqués) ne tient pas sur un poste : on en garde une partie.
+count=${LICHESS_FILES:-62}
 cd /downloads
 
 hdfs dfs -mkdir -p "$dest"
@@ -16,10 +18,10 @@ while read -r bytes path; do
     sizes["${path##*/}"]=$bytes
 done < <(awk '$1 ~ /^-/ {print $5, $NF}' <<< "$listing")
 
-for ((i=0; i<62; i++)); do
+for ((i=0; i<count; i++)); do
     printf -v file 'train-%05d-of-00062.parquet' "$i"
     part="$file.part"
-    printf '[%d/62] %s\n' "$((i+1))" "$file"
+    printf '[%d/%d] %s\n' "$((i+1))" "$count" "$file"
 
     # Le pointeur Git LFS contient la taille et le SHA-256 du fichier original.
     pointer=$(curl -fsSL --retry 3 "$repo/raw/$revision/data/$partition/$file")
@@ -58,4 +60,4 @@ for ((i=0; i<62; i++)); do
     rm -- "$part"
 done
 
-echo "Import terminé : 62 fichiers Parquet dans $dest"
+echo "Import terminé : $count fichiers Parquet dans $dest"

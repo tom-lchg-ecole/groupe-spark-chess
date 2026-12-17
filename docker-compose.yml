@@ -1,7 +1,7 @@
 # docker compose up -d                  HDFS, Spark, historique et Jupyter
 # docker compose logs -f lichess-init   Suivre le téléchargement et l'import Lichess
 # docker compose up -d --scale spark-worker=2   Pour comparer 1 et 2 workers
-# docker compose --profile realtime up -d   Avec Kafka pour les flux en temps réel
+# docker compose --profile realtime up -d   Avec Kafka et le flux Lichess TV
 # docker compose exec jupyter jupyter server list   Jeton de connexion à Jupyter
 # docker compose --profile realtime down   Conserve les données et les notebooks
 
@@ -21,7 +21,9 @@ x-datanode: &datanode
     SERVICE_PRECONDITION: "namenode:9870 namenode:9000"
 
 x-spark: &spark
-  image: jupyter/pyspark-notebook:spark-3.5.0
+  # jupyter/pyspark-notebook:spark-3.5.0 + python-chess (docker/spark/Dockerfile)
+  image: spark-chess:3.5.0
+  build: ./docker/spark
   configs:
     - source: spark-defaults
       target: /usr/local/spark/conf/spark-defaults.conf
@@ -92,13 +94,16 @@ services:
   lichess-init:
     image: bde2020/hadoop-base:2.0.0-hadoop3.2.1-java8
     platform: linux/amd64
-    environment: *hadoop
+    environment:
+      <<: *hadoop
+      # 19 fichiers sur 62 : ~26 M de parties, 19 Go (38 Go avec la réplication).
+      LICHESS_FILES: ${LICHESS_FILES:-19}
     depends_on:
       hdfs-init:
         condition: service_completed_successfully
     volumes:
       - ./init.sh:/usr/local/bin/lichess-init.sh:ro
-      # Un seul Parquet temporaire (~1 Go), plus 125 Go pour les deux copies HDFS.
+      # Un seul Parquet temporaire (~1 Go), plus ~2 Go par fichier dans HDFS (2 copies).
       - downloads:/downloads
     command: ["bash", "/usr/local/bin/lichess-init.sh"]
 
@@ -165,6 +170,26 @@ services:
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+
+  dashboard:
+    # Lit les agrégats de /chess/analytics/dashboard via WebHDFS.
+    build: ./dashboard
+    depends_on: [namenode]
+    environment:
+      WEBHDFS_URL: http://namenode:9870/webhdfs/v1
+    ports:
+      - "127.0.0.1:8501:8501"
+
+  tv-producer:
+    # Parties Lichess TV depuis le 1er coup -> topic lichess-tv. TV_CHANNEL : best (défaut), blitz, rapid...
+    build: ./producer
+    profiles: [realtime]
+    depends_on: [kafka]
+    restart: unless-stopped
+    environment:
+      KAFKA_BOOTSTRAP: kafka:9092
+      KAFKA_TOPIC: lichess-tv
+      TV_CHANNEL: ${TV_CHANNEL:-}
 
 volumes:
   namenode:
