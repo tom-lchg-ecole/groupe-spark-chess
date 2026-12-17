@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="fr">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Échiquier d’entraînement</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; overflow: hidden; font: 14px system-ui, sans-serif; color: var(--text, #313d32); }
+  main { width: 100%; padding: 3px; }
+  .stage { position: relative; }
+  #board { display: grid; grid-template: repeat(8, minmax(0, 1fr)) / repeat(8, minmax(0, 1fr)); border-radius: 8px; overflow: hidden; aspect-ratio: 1; }
+  .square { appearance: none; position: relative; display: grid; place-items: center; min-width: 0; min-height: 0; padding: 0; border: 0; background: #eae5ce; color: #355040; }
+  .square.dark { background: #839a79; color: #172f25; }
+  .square.source, .square.target { cursor: pointer; }
+  .square.source:active { cursor: grabbing; }
+  .square.selected { background: #d7cd79; }
+  .square.played { box-shadow: inset 0 0 0 max(2px, .7vw) #a17927; }
+  .square:focus-visible { z-index: 1; outline: 3px solid #163b8d; outline-offset: -3px; }
+  .square img { width: 87%; height: 87%; user-select: none; }
+  .square.target::after { position: absolute; content: ""; width: 25%; height: 25%; border-radius: 50%; background: #19372476; pointer-events: none; }
+  .square.target.capture::after { width: 92%; height: 92%; border: 3px solid #19372491; background: transparent; }
+  .coordinate { position: absolute; font-size: clamp(9px, 2.8vw, 12px); font-weight: 700; line-height: 1; pointer-events: none; }
+  .rank { inset: 3px auto auto 3px; }
+  .file { inset: auto 3px 3px auto; }
+  #arrow { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+  #note { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 12px 0 0; min-height: 20px; }
+  #note span { display: flex; align-items: center; gap: 8px; }
+  #note span::before { content: ""; flex: 0 0 12px; height: 12px; border-radius: 2px; background: var(--color); }
+  #promotion { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+  #promotion[hidden] { display: none; }
+  #promotion button { font: inherit; color: #234034; background: #eeebd9; border: 1px solid #809677; border-radius: 6px; padding: 8px 10px; cursor: pointer; }
+</style>
+<main>
+  <div class="stage">
+    <div id="board" aria-label="Échiquier" role="group"></div>
+    <svg id="arrow" viewBox="0 0 8 8" aria-hidden="true">
+      <defs><marker id="tip" markerWidth="4" markerHeight="4" refX="3.3" refY="2" orient="auto" viewBox="0 0 4 4">
+        <path d="M0 0L4 2L0 4L.8 2Z" fill="context-stroke"/>
+      </marker></defs>
+      <line id="best-arrow" stroke="#146340" style="display:none" stroke-width=".16" stroke-linecap="round" marker-end="url(#tip)" />
+      <line id="popular-arrow" stroke="#144ba0" style="display:none" stroke-width=".16" stroke-linecap="round" marker-end="url(#tip)" />
+    </svg>
+  </div>
+  <p id="note" role="status"></p>
+  <div id="promotion" role="group" aria-label="Promotion" hidden></div>
+</main>
+<script>
+  const board = document.querySelector('#board');
+  const bestArrow = document.querySelector('#best-arrow');
+  const popularArrow = document.querySelector('#popular-arrow');
+  const note = document.querySelector('#note');
+  const promotion = document.querySelector('#promotion');
+  const files = 'abcdefgh';
+  const names = { p: 'pion', n: 'cavalier', b: 'fou', r: 'tour', q: 'dame', k: 'roi' };
+  let args = {}, selected = '', pending = '', active = '', dragging = '';
+  let squares = [], disabled = false, focusSquare = '';
+
+  function send(type, fields = {}) {
+    window.parent.postMessage({ isStreamlitMessage: true, type: 'streamlit:' + type, ...fields }, '*');
+  }
+
+  function legalFrom(square) {
+    return square ? args.legal.filter(move => move.startsWith(square)) : [];
+  }
+
+  function render() {
+    const locked = Boolean(args.played || pending || disabled);
+    const targets = new Set(legalFrom(selected).map(move => move.slice(2, 4)));
+    const move = args.played || pending;
+    const highlighted = [move.slice(0, 2), move.slice(2, 4)];
+    const [initial, side] = args.fen.split(' ');
+    const placement = args.positionsAfter[move] || initial;
+    const pieces = [...placement.replaceAll('/', '').replace(/[1-8]/g, n => '.'.repeat(Number(n)))];
+    if (side === 'b') pieces.reverse();
+    board.replaceChildren(...squares.map((square, i) => {
+      const piece = pieces[i] === '.' ? '' : pieces[i];
+      const dark = (i + Math.floor(i / 8)) % 2;
+      const source = !locked && legalFrom(square).length;
+      const target = !locked && targets.has(square);
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'square';
+      button.classList.toggle('dark', !!dark);
+      button.classList.toggle('source', !!source);
+      button.classList.toggle('target', target);
+      button.classList.toggle('capture', !!piece);
+      button.classList.toggle('played', highlighted.includes(square));
+      button.classList.toggle('selected', selected === square);
+      const kind = piece?.toLowerCase();
+      const color = piece === kind ? ' noir' : ' blanc';
+      const feminine = kind === 'q' || kind === 'r';
+      const description = piece ? names[kind] + color + (feminine ? (color === ' blanc' ? 'he' : 'e') : '') : 'case vide';
+      button.setAttribute('aria-label', [square, description, target ? 'coup possible' : '', highlighted.includes(square) ? 'coup joué' : ''].filter(Boolean).join(', '));
+      button.setAttribute('aria-pressed', String(selected === square));
+      button.dataset.square = square;
+      button.tabIndex = !locked && square === focusSquare ? 0 : -1;
+      button.disabled = locked;
+      if (piece && args.pieces[piece]) {
+        const image = new Image();
+        image.alt = '';
+        image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(args.pieces[piece]);
+        image.draggable = Boolean(source);
+        button.append(image);
+      }
+      for (const [kind, label] of [[i % 8 === 0 && 'rank', square[1]], [i >= 56 && 'file', square[0]]]) {
+        if (!kind) continue;
+        const span = document.createElement('span');
+        span.className = 'coordinate ' + kind;
+        span.textContent = label;
+        span.setAttribute('aria-hidden', 'true');
+        button.append(span);
+      }
+      return button;
+    }));
+    const { played, best, popular } = args;
+    const showBest = played && best && best !== played && best !== popular;
+    drawArrow(bestArrow, showBest ? best : '');
+    drawArrow(popularArrow, played && popular !== played ? popular : '');
+
+    if (!played) {
+      note.textContent = pending ? 'Calcul du classement…' : 'Tu peux aussi jouer au clavier avec les flèches et Entrée.';
+      return;
+    }
+    const labels = new Map([[played, 'Ton coup']]);
+    if (popular) labels.set(popular, popular === played ? 'Ton coup · coup le plus joué' : 'Coup le plus joué');
+    if (showBest) labels.set(best, 'Meilleur score historique');
+    note.replaceChildren(...Array.from(labels, ([move, label]) => {
+      const item = document.createElement('span');
+      item.style.setProperty('--color', move === played ? '#ed932c' : move === popular ? '#3785ed' : '#26a269');
+      item.textContent = label;
+      return item;
+    }));
+  }
+
+  function drawArrow(line, move) {
+    line.style.display = move ? '' : 'none';
+    if (!move) return;
+    const from = squares.indexOf(move.slice(0, 2));
+    const to = squares.indexOf(move.slice(2, 4));
+    for (const [name, value] of Object.entries({
+      x1: from % 8 + .5, y1: Math.floor(from / 8) + .5,
+      x2: to % 8 + .5, y2: Math.floor(to / 8) + .5
+    })) line.setAttribute(name, value);
+  }
+
+  function focus(square) {
+    board.querySelector('[data-square="' + square + '"]')?.focus();
+  }
+
+  function play(move) {
+    pending = move;
+    selected = '';
+    promotion.hidden = true;
+    render();
+    send('setComponentValue', { value: move, dataType: 'json' });
+  }
+
+  function choose(square) {
+    if (pending || args.played || disabled) return;
+    focusSquare = square;
+    const matches = legalFrom(selected).filter(move => move.slice(2, 4) === square);
+    promotion.hidden = true;
+    if (matches.length === 1) return play(matches[0]);
+    if (matches.length > 1) {
+      promotion.replaceChildren(...matches.map(move => {
+        const option = document.createElement('button');
+        option.textContent = 'Choisir ' + names[move[4]];
+        option.onclick = () => play(move);
+        return option;
+      }));
+      promotion.hidden = false;
+      promotion.firstElementChild.focus();
+      return;
+    }
+    selected = selected !== square && legalFrom(square).length ? square : '';
+    render();
+    focus(square);
+  }
+
+  board.addEventListener('click', event => {
+    const square = event.target.closest('.square')?.dataset.square;
+    if (square) choose(square);
+  });
+  board.addEventListener('keydown', event => {
+    const square = event.target.closest('.square')?.dataset.square;
+    const i = squares.indexOf(square);
+    if (event.key === 'Escape' && selected) {
+      choose(selected);
+      return;
+    }
+    const offset = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -8, ArrowDown: 8 }[event.key];
+    if (offset === undefined) return;
+    event.preventDefault();
+    if ((offset === -1 && i % 8 === 0) || (offset === 1 && i % 8 === 7)) return;
+    const next = squares[i + offset];
+    if (!next) return;
+    event.target.tabIndex = -1;
+    focusSquare = next;
+    const button = board.querySelector('[data-square="' + next + '"]');
+    button.tabIndex = 0;
+    button.focus();
+  });
+  promotion.addEventListener('keydown', event => {
+    if (event.key === 'Escape') {
+      promotion.hidden = true;
+      focus(focusSquare);
+    }
+  });
+  board.addEventListener('dragstart', event => {
+    const square = event.target.closest('.source')?.dataset.square;
+    if (!square) return event.preventDefault();
+    dragging = square;
+    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData('text/plain', square);
+    // Keep the dragged image in the document until the browser has taken its snapshot.
+    requestAnimationFrame(() => {
+      if (!dragging) return;
+      selected = dragging;
+      board.querySelectorAll('.square').forEach(button => {
+        button.classList.toggle('selected', button.dataset.square === selected);
+        button.classList.toggle('target', legalFrom(selected).some(move => move.slice(2, 4) === button.dataset.square));
+      });
+    });
+  });
+  board.addEventListener('dragover', event => {
+    if (dragging && event.target.closest('.target')) event.preventDefault();
+  });
+  board.addEventListener('drop', event => {
+    const target = event.target.closest('.target')?.dataset.square;
+    if (dragging && target) {
+      event.preventDefault();
+      choose(target);
+      dragging = '';
+    }
+  });
+  window.addEventListener('dragend', () => { dragging = ''; });
+
+  window.addEventListener('message', event => {
+    if (event.source !== window.parent || event.data?.type !== 'streamlit:render') return;
+    args = { pieces: {}, best: '', popular: '', played: '', ...event.data.args };
+    args.legal = Object.keys(args.positionsAfter);
+    disabled = event.data.disabled;
+    const side = args.fen.split(' ')[1];
+    squares = Array.from({ length: 64 }, (_, i) => files[i % 8] + (8 - Math.floor(i / 8)));
+    if (side === 'b') squares.reverse();
+    if (active !== args.fen) {
+      active = args.fen;
+      selected = pending = '';
+      promotion.hidden = true;
+      focusSquare = args.legal[0]?.slice(0, 2) || squares[0];
+    }
+    document.body.style.setProperty('--text', event.data.theme?.textColor || '#313d32');
+    render();
+  });
+  new ResizeObserver(() => send('setFrameHeight', { height: document.querySelector('main').offsetHeight })).observe(document.querySelector('main'));
+  send('componentReady', { apiVersion: 1 });
+</script>
+</html>

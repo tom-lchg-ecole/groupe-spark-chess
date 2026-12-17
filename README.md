@@ -27,10 +27,11 @@ Pour ouvrir [JupyterLab](http://localhost:8889), récupérez le jeton avec `dock
 
 ## Dashboard
 
-Le [dashboard Streamlit](dashboard/app.py) s'ouvre sur [localhost:8501](http://localhost:8501). Il ne calcule rien lui-même : il lit de petits agrégats JSON que Spark écrit dans `/chess/analytics/dashboard`, via WebHDFS. Il est organisé en six pages. Après une modification de son code, reconstruisez son image avec `docker compose up -d --build dashboard`.
+Le [dashboard Streamlit](dashboard/app.py) s'ouvre sur [localhost:8501](http://localhost:8501). Il ne calcule rien lui-même : il lit de petits agrégats JSON que Spark écrit dans `/chess/analytics/dashboard`, via WebHDFS. Il est organisé en sept pages. Après une modification de son code, reconstruisez son image avec `docker compose up -d --build dashboard`.
 
 | Page | Contenu | Source |
 |---|---|---|
+| Entraînement | jouer un coup dans une vraie position d'ouverture et le comparer aux coups joués sur Lichess par les joueurs du même niveau | `build_training.py` |
 | Vue d'ensemble | parties, joueurs, Elo moyen et médian, résultats, distribution des Elo, activité par jour et par heure, cadences | `build_dashboard.py` |
 | Ouvertures | ouvertures les plus jouées, heatmap du taux de victoire des blancs par ouverture et niveau, classements, favorites des débutants et des experts | `build_dashboard.py` |
 | Niveau des joueurs | score réel contre score prévu par la formule Elo, victoires du moins bien classé, avantage des blancs, points Elo gagnés et perdus | `build_dashboard.py` |
@@ -40,14 +41,21 @@ Le [dashboard Streamlit](dashboard/app.py) s'ouvre sur [localhost:8501](http://l
 
 Les filtres de la barre latérale (cadences, niveau) s'appliquent aux pages Ouvertures, Niveau et Gestion du temps. Pour comparer les ouvertures, la page garde par défaut les parties équilibrées (moins de 100 points d'écart) et masque les cases de moins de 1 000 parties.
 
-Au démarrage, Docker Compose lance automatiquement les deux jobs. [build_dashboard.py](work/jobs/build_dashboard.py) lit toutes les colonnes sauf les coups et calcule les agrégats des trois premières pages. [build_time_stats.py](work/jobs/build_time_stats.py) lit ensuite les pendules dans `movetext` sur 2 % des parties tirées au hasard, car cette colonne est la plus lourde du dataset. Le dashboard s'ouvre sans attendre ce second job. Pour les relancer à la main :
+Au démarrage, Docker Compose lance automatiquement les jobs Spark. [build_dashboard.py](work/jobs/build_dashboard.py) lit toutes les colonnes sauf les coups et calcule les agrégats des pages Vue d'ensemble, Ouvertures et Niveau. [build_training.py](work/jobs/build_training.py) prépare les positions de la page Entraînement. Le dashboard démarre quand ces deux jobs ont fini. [build_time_stats.py](work/jobs/build_time_stats.py) lit ensuite les pendules dans `movetext` sur 2 % des parties tirées au hasard, car cette colonne est la plus lourde du dataset. Le dashboard s'ouvre sans attendre ce dernier job. Pour les relancer à la main :
 
 ```bash
 docker compose exec spark-master spark-submit /home/jovyan/work/jobs/build_dashboard.py
+docker compose exec spark-master spark-submit /home/jovyan/work/jobs/build_training.py
 docker compose exec spark-master spark-submit /home/jovyan/work/jobs/build_time_stats.py --fraction 0.02
 ```
 
 Les fichiers Lichess suivent l'ordre chronologique : avec 19 fichiers, la période va du 1er au 10 septembre, et la dernière journée, incomplète, apparaît en clair et est exclue de la moyenne par jour. La page Live demande le profil `realtime` et le job `live_explorer.py` (section suivante). Pour remplir la comparaison 1 et 2 workers de la page Performance, relancez un job après `docker compose up -d --scale spark-worker=2`.
+
+### Entraînement
+
+Jouez un coup sur une position réelle, relevée après 2 à 10 demi-coups dans un échantillon de 4 % des parties importées. Le filtre Elo porte sur le joueur au trait. Sélectionner **2000** affiche les statistiques des joueurs classés de **1900 à 2099**.
+
+Le classement compare les coups observés dans au moins 20 parties. Leur score historique donne un point par victoire et un demi-point par nulle, divisés par le nombre de parties, du point de vue du joueur au trait. La fréquence indique la part des parties où chaque coup a été joué. Après votre réponse, la flèche verte indique le meilleur score et la bleue, le coup le plus joué, lorsque ces coups diffèrent de votre choix. Une seule flèche suffit si le même coup arrive en tête des deux mesures.
 
 ## Explorer live des parties Lichess TV
 

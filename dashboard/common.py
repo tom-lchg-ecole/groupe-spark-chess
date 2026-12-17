@@ -5,6 +5,7 @@ import os
 import pandas as pd
 import requests
 import streamlit as st
+from streamlit.components.v1 import declare_component
 
 NAMENODE = os.environ.get("NAMENODE_URL", "http://namenode:9870")
 WEBHDFS = f"{NAMENODE}/webhdfs/v1"
@@ -26,6 +27,11 @@ DIVERGING = [[0, "#f47230"], [0.5, "#ececec"], [1, "#257de0"]]
 FONT = dict(family="Inter, system-ui, sans-serif", size=13)
 GRID = "rgba(128,128,128,0.18)"
 NO_TOOLBAR = {"displayModeBar": False}
+
+# Échiquier interactif de la page Entraînement (composant HTML/JS du dossier board/).
+# Il doit être déclaré dans un module importé, pas dans le fichier d'une page.
+chessboard = declare_component("chessboard",
+                               path=os.path.join(os.path.dirname(os.path.abspath(__file__)), "board"))
 
 # Commandes à lancer quand un agrégat manque.
 JOBS = {
