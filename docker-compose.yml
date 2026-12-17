@@ -1,4 +1,5 @@
-# docker compose up -d                  HDFS, Spark, historique et Jupyter
+# docker compose up -d && docker compose logs -f --tail 7 --no-log-prefix liens
+# Le démarrage attend la fin de l'import puis le calcul des statistiques.
 # docker compose logs -f lichess-init   Suivre le téléchargement et l'import Lichess
 # docker compose up -d --scale spark-worker=2   Pour comparer 1 et 2 workers
 # docker compose --profile realtime up -d   Avec Kafka et le flux Lichess TV
@@ -171,14 +172,53 @@ services:
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
 
+  build-dashboard:
+    <<: *spark
+    depends_on:
+      lichess-init:
+        condition: service_completed_successfully
+      spark-worker:
+        condition: service_started
+    volumes:
+      - ./work:/home/jovyan/work:ro
+    command: ["spark-submit", "--conf", "spark.driver.host=build-dashboard",
+              "/home/jovyan/work/jobs/build_dashboard.py"]
+
   dashboard:
     # Lit les agrégats de /chess/analytics/dashboard via WebHDFS.
     build: ./dashboard
-    depends_on: [namenode]
+    depends_on:
+      build-dashboard:
+        condition: service_completed_successfully
     environment:
       WEBHDFS_URL: http://namenode:9870/webhdfs/v1
     ports:
       - "127.0.0.1:8501:8501"
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8501/_stcore/health', timeout=2)"]
+      interval: 3s
+      timeout: 4s
+      retries: 20
+
+  liens:
+    image: python:3.12-slim
+    depends_on:
+      dashboard:
+        condition: service_healthy
+      spark-history:
+        condition: service_started
+      jupyter:
+        condition: service_started
+    command:
+      - echo
+      - |-
+        Dashboard       http://localhost:8501
+        HDFS            http://localhost:9880
+        Fichiers        http://localhost:9880/explorer.html#/chess/raw/year=2025/month=09
+        Spark Master    http://localhost:8085
+        Spark History   http://localhost:18085
+        JupyterLab      http://localhost:8889
+        Jeton Jupyter   docker compose exec jupyter jupyter server list
 
   tv-producer:
     # Parties Lichess TV depuis le 1er coup -> topic lichess-tv. TV_CHANNEL : best (défaut), blitz, rapid...
