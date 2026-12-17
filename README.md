@@ -27,13 +27,22 @@ Pour ouvrir [JupyterLab](http://localhost:8889), récupérez le jeton avec `dock
 
 ## Dashboard
 
-Le job [build_dashboard.py](work/jobs/build_dashboard.py) calcule avec Spark les indicateurs du dashboard : nombre total de parties, Elo moyen, part des nulles, parties par jour, cadences et contrôles de temps les plus joués, évolution quotidienne. Il les écrit en JSON dans `/chess/analytics/dashboard`, en environ 1 min 30 pour les 26,7 millions de parties.
+Après l’import Lichess, Docker Compose lance les deux jobs Spark [build_dashboard.py](work/jobs/build_dashboard.py) et [build_training.py](work/jobs/build_training.py). Le dashboard démarre quand leurs résultats sont disponibles dans `/chess/analytics/dashboard`. Ouvrez ensuite [localhost:8501](http://localhost:8501).
+
+Si une ancienne image du dashboard existe déjà, reconstruisez-la pour prendre en compte le code et les dépendances de l’échiquier.
 
 ```bash
-docker compose exec spark-master spark-submit /home/jovyan/work/jobs/build_dashboard.py
+docker compose build dashboard
+docker compose up -d
 ```
 
-Le [dashboard Streamlit](dashboard/app.py) lit ces fichiers dans HDFS via WebHDFS et s'ouvre sur [localhost:8501](http://localhost:8501). Les fichiers Lichess suivent l'ordre chronologique : avec 19 fichiers, il couvre du 1er au 10 septembre, et la dernière journée, incomplète, apparaît en clair et est exclue de la moyenne par jour.
+La page **Général** présente le volume et les résultats des parties, l’Elo moyen et les cadences. Avec les 19 fichiers importés par défaut, elle couvre du 1er au 10 septembre. La dernière journée est incomplète et ne compte pas dans la moyenne quotidienne. Les pages **Ouvertures** et **Niveau Elo** permettent de comparer les résultats par famille d’ouverture, tranche d’Elo et cadence.
+
+### Entraînement
+
+Jouez un coup sur une position réelle, relevée après 2 à 10 demi-coups dans un échantillon de 4 % des parties importées. Le filtre Elo porte sur le joueur au trait. Sélectionner **2000** affiche les statistiques des joueurs classés de **1900 à 2099**.
+
+Le classement compare les coups observés dans au moins 20 parties. Leur score historique donne un point par victoire et un demi-point par nulle, divisés par le nombre de parties, du point de vue du joueur au trait. La fréquence indique la part des parties où chaque coup a été joué. Après votre réponse, la flèche verte indique le meilleur score et la bleue, le coup le plus joué, lorsque ces coups diffèrent de votre choix. Une seule flèche suffit si le même coup arrive en tête des deux mesures.
 
 ## Explorer live des parties Lichess TV
 

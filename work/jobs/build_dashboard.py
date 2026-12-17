@@ -5,6 +5,8 @@ Sorties (petits fichiers JSON lus par le dashboard via WebHDFS) :
     /chess/analytics/dashboard/daily          une ligne par jour
     /chess/analytics/dashboard/speeds         parties par cadence (Bullet, Blitz...)
     /chess/analytics/dashboard/time_controls  contrôles de temps les plus joués
+    /chess/analytics/dashboard/openings       résultats par famille d'ouverture et tranche Elo
+    /chess/analytics/dashboard/ratings        résultats par tranche Elo et cadence
 
 Lancement depuis le conteneur spark-master :
     spark-submit /home/jovyan/work/jobs/build_dashboard.py
@@ -25,6 +27,7 @@ RAW_SCHEMA = StructType([
     StructField("UTCDate", DateType()),
     StructField("UTCTime", IntegerType()),
     StructField("TimeControl", StringType()),
+    StructField("Opening", StringType()),
 ])
 
 SPEED_LABELS = {"UltraBullet": "UltraBullet", "Bullet": "Bullet", "Blitz": "Blitz",
@@ -35,6 +38,15 @@ TOP_TIME_CONTROLS = 12
 
 def write_json(df, name):
     df.coalesce(1).write.mode("overwrite").json(f"{OUT}/{name}")
+
+
+def count_results(games, *dimensions):
+    return games.groupBy(*dimensions).agg(
+        F.count("*").alias("games"),
+        F.count_if(F.col("Result") == "1-0").alias("white_wins"),
+        F.count_if(F.col("Result") == "1/2-1/2").alias("draws"),
+        F.count_if(F.col("Result") == "0-1").alias("black_wins"),
+    )
 
 
 def time_control_label(col):
@@ -96,6 +108,14 @@ def main():
                      .orderBy(F.desc("games"))
                      .limit(TOP_TIME_CONTROLS))
     write_json(time_controls, "time_controls")
+
+    results = (games.where(F.col("Result").isin("1-0", "0-1", "1/2-1/2")
+                           & F.col("avg_elo").isNotNull())
+               .withColumn("elo", (F.floor(F.col("avg_elo") / 200) * 200).cast("int")))
+    openings = (results.withColumn("opening", F.trim(F.split("Opening", ":", 2).getItem(0)))
+                .where(~F.col("opening").isin("", "?")))
+    write_json(count_results(openings, "opening", "elo"), "openings")
+    write_json(count_results(results.fillna({"speed": "Inconnue"}), "elo", "speed"), "ratings")
 
     print(kpis.first())
     spark.stop()
