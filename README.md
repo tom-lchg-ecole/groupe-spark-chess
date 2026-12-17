@@ -2,32 +2,53 @@
 
 Le projet vise à analyser avec PySpark les parties classées de [Lichess en septembre 2025](https://huggingface.co/datasets/Lichess/standard-chess-games/tree/de4e636eddf568a9394cc01fb0b9e1da04a6babf/data/year%3D2025/month%3D09). Une des questions étudiées est de savoir comment le taux de victoire des blancs varie selon l'ouverture et le niveau des joueurs.
 
-Le mois complet compte 87 049 890 parties réparties dans 62 fichiers Parquet (62,5 Go). Pour tenir sur un poste, le projet importe par défaut les 19 premiers fichiers, soit environ 26 millions de parties et 19 Go (38 Go dans HDFS avec deux copies). La variable `LICHESS_FILES` change ce nombre, par exemple `LICHESS_FILES=62 docker compose up -d` pour le mois complet.
+Le mois complet compte 87 049 890 parties réparties dans 62 fichiers Parquet (62,5 Go). Pour tenir sur un poste, le projet importe par défaut les 19 premiers fichiers, soit environ 26 millions de parties et 19 Go (38 Go dans HDFS avec deux copies). La variable `LICHESS_FILES` change ce nombre, par exemple `LICHESS_FILES=62 docker compose up` pour le mois complet.
 
 ## Installation
 
-Prévoyez **environ 45 Go d'espace disque dans Docker** pour les deux copies HDFS des 19 fichiers et le fichier temporaire, plus environ 5 Go pour les traitements et environ 12 Go pour les images. Quand le disque de Docker est plein, HDFS passe en lecture seule (*safe mode*) : libérez de la place puis lancez `docker compose exec namenode hdfs dfsadmin -safemode leave`.
+Démarrez Docker et prévoyez **environ 62 Go d'espace libre dans Docker** pour l'installation par défaut, dont 45 Go pour le stockage et l'import, 5 Go pour les traitements et 12 Go pour les images.
 
-Démarrez Docker, puis lancez ces commandes à la racine du projet pour démarrer les services et suivre l'import.
+Depuis la racine du projet, lancez une seule commande pour préparer les données et démarrer le dashboard avec le simulateur d'entraînement.
 
 ```bash
-docker compose up -d
-docker compose logs -f lichess-init
+docker compose up
 ```
 
-[Docker Compose](docker-compose.yml) démarre HDFS avec un NameNode et deux DataNodes, le cluster Spark, Spark History et JupyterLab. Une fois les dossiers HDFS créés, le service `lichess-init` exécute automatiquement [init.sh](init.sh).
+Gardez ce terminal ouvert. Il affiche les journaux des services et la progression de l'import, de `[1/19]` à `[19/19]`. [Docker Compose](docker-compose.yml) enchaîne automatiquement les étapes suivantes.
 
-Le script télécharge les fichiers Parquet un par un depuis Hugging Face dans le volume `downloads`. Pour chaque fichier, il vérifie l'empreinte SHA-256, le copie dans [`/chess/raw/year=2025/month=09`](http://localhost:9880/explorer.html#/chess/raw/year=2025/month=09), puis supprime la copie temporaire après vérification de la taille dans HDFS.
+1. **Démarrage des services.** Docker récupère ou construit les images nécessaires, puis démarre HDFS (un NameNode et deux DataNodes) et Spark (un master et un worker). Une fois HDFS prêt, `hdfs-init` crée les répertoires du projet. Spark History et JupyterLab peuvent alors démarrer.
+2. **Import des parties.** Le service `lichess-init` exécute [init.sh](init.sh). Il télécharge les 19 fichiers Parquet depuis Hugging Face, un par un, vérifie leur empreinte SHA-256 et les copie dans [HDFS](http://localhost:9880/explorer.html#/chess/raw/year=2025/month=09). Il vérifie la taille de chaque copie avant de supprimer le fichier temporaire.
+3. **Calcul des statistiques.** Après le message `Import terminé`, le service `build-dashboard` lance [build_dashboard.py](work/jobs/build_dashboard.py). Spark calcule les indicateurs généraux et les résultats par ouverture, niveau Elo et cadence.
+4. **Préparation des exercices.** [build_training.py](work/jobs/build_training.py) rejoue les premiers coups d'un échantillon de parties et calcule la fréquence et le score de chaque coup par niveau Elo. Il réutilise les résultats déjà enregistrés dans HDFS si les fichiers et la version du calcul sont inchangés.
+5. **Ouverture du dashboard.** Une fois les deux traitements terminés avec succès, Streamlit démarre. Dès qu'il répond, le service `liens` affiche les adresses dans le terminal. Ouvrez le [dashboard](http://localhost:8501) ou accédez directement à [l'entraînement](http://localhost:8501/entrainement).
 
-En cas d'interruption, relancez `docker compose up -d`. Le script reprend le téléchargement en cours et ignore les fichiers déjà présents dans HDFS avec la taille attendue. Attendez le message `Import terminé : 19 fichiers Parquet dans /chess/raw/year=2025/month=09` avant de lancer les traitements.
+Le suivi des parties en direct sur Lichess TV est facultatif. Pour activer Kafka et le flux en direct, suivez la section [Explorer live](#explorer-live-des-parties-lichess-tv).
 
-Avec Spark 3.5.0, indiquez explicitement le schéma à la lecture des fichiers Parquet. Déclarez `UTCTime` en `INT` pour lire l'heure en millisecondes depuis minuit UTC. La détection automatique du schéma échoue sur cette colonne.
+### Accès aux services
 
-Pour ouvrir [JupyterLab](http://localhost:8889), récupérez le jeton avec `docker compose exec jupyter jupyter server list`. Le [Spark Master](http://localhost:8085) affiche les workers actifs et [Spark History](http://localhost:18085) les applications terminées.
+| Service | Utilisation |
+|---|---|
+| [Dashboard](http://localhost:8501) | Explorer les statistiques et jouer sur l'échiquier |
+| [HDFS](http://localhost:9880) | Vérifier le stockage et [parcourir les fichiers importés](http://localhost:9880/explorer.html#/chess/raw/year=2025/month=09) |
+| [Spark Master](http://localhost:8085) | Suivre les applications et les workers actifs |
+| [Spark History](http://localhost:18085) | Consulter les traitements terminés |
+| [JupyterLab](http://localhost:8889) | Ouvrir les notebooks et tester des requêtes PySpark |
+
+Pour récupérer le jeton de JupyterLab, lancez `docker compose exec jupyter jupyter server list` dans un second terminal à la racine du projet.
+
+### Arrêt et reprise
+
+Appuyez sur `Ctrl+C` dans le terminal de démarrage pour arrêter les services. Les volumes conservent les données. Relancez `docker compose up` pour reprendre un téléchargement interrompu ou redémarrer le projet. Le script ignore les fichiers déjà présents dans HDFS avec la taille attendue.
+
+Si vous avez déjà une ancienne image du dashboard, lancez `docker compose build dashboard` avant de redémarrer pour intégrer les changements de code et de dépendances.
+
+Si HDFS passe en lecture seule (*safe mode*) faute d'espace, libérez de la place dans Docker puis lancez `docker compose exec namenode hdfs dfsadmin -safemode leave`.
+
+Pour lire les fichiers Parquet dans un notebook avec Spark 3.5.0, indiquez explicitement le schéma. Déclarez `UTCTime` en `INT` pour lire l'heure en millisecondes depuis minuit UTC. La détection automatique du schéma échoue sur cette colonne.
 
 ## Dashboard
 
-Le [dashboard Streamlit](dashboard/app.py) s'ouvre sur [localhost:8501](http://localhost:8501). Il ne calcule rien lui-même : il lit de petits agrégats JSON que Spark écrit dans `/chess/analytics/dashboard`, via WebHDFS. Il est organisé en sept pages. Après une modification de son code, reconstruisez son image avec `docker compose up -d --build dashboard`.
+Le [dashboard Streamlit](dashboard/app.py) s'ouvre sur [localhost:8501](http://localhost:8501). Il ne calcule rien lui-même : il lit de petits agrégats JSON que Spark écrit dans `/chess/analytics/dashboard`, via WebHDFS. Il est organisé en sept pages.
 
 | Page | Contenu | Source |
 |---|---|---|
