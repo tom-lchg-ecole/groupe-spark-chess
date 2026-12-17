@@ -188,14 +188,29 @@ services:
         spark-submit --conf spark.driver.host=build-dashboard /home/jovyan/work/jobs/build_dashboard.py &&
         spark-submit --conf spark.driver.host=build-dashboard /home/jovyan/work/jobs/build_training.py
 
+  build-time-stats:
+    # Statistiques de pendule (movetext) sur 2 % des parties. Ne bloque pas le dashboard :
+    # la page Gestion du temps les affiche dès qu'elles sont prêtes.
+    <<: *spark
+    depends_on:
+      build-dashboard:
+        condition: service_completed_successfully
+    volumes:
+      - ./work:/home/jovyan/work:ro
+    command: ["spark-submit", "--conf", "spark.driver.host=build-time-stats",
+              "/home/jovyan/work/jobs/build_time_stats.py", "--fraction", "0.02"]
+
   dashboard:
-    # Lit les agrégats de /chess/analytics/dashboard via WebHDFS.
+    # Lit les agrégats de /chess/analytics/dashboard via WebHDFS, le flux live dans Kafka
+    # et l'état du cluster via les API de HDFS et de Spark History.
     build: ./dashboard
     depends_on:
       build-dashboard:
         condition: service_completed_successfully
     environment:
-      WEBHDFS_URL: http://namenode:9870/webhdfs/v1
+      NAMENODE_URL: http://namenode:9870
+      SPARK_HISTORY_URL: http://spark-history:18080
+      KAFKA_BOOTSTRAP: kafka:9092
     ports:
       - "127.0.0.1:8501:8501"
     healthcheck:
