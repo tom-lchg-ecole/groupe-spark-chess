@@ -181,8 +181,12 @@ services:
         condition: service_started
     volumes:
       - ./work:/home/jovyan/work:ro
-    command: ["spark-submit", "--conf", "spark.driver.host=build-dashboard",
-              "/home/jovyan/work/jobs/build_dashboard.py"]
+    command:
+      - bash
+      - -c
+      - >-
+        spark-submit --conf spark.driver.host=build-dashboard /home/jovyan/work/jobs/build_dashboard.py &&
+        spark-submit --conf spark.driver.host=build-dashboard /home/jovyan/work/jobs/build_training.py
 
   dashboard:
     # Lit les agrégats de /chess/analytics/dashboard via WebHDFS.
