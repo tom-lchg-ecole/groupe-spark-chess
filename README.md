@@ -27,13 +27,27 @@ Pour ouvrir [JupyterLab](http://localhost:8889), récupérez le jeton avec `dock
 
 ## Dashboard
 
-Le job [build_dashboard.py](work/jobs/build_dashboard.py) calcule avec Spark les indicateurs du dashboard : nombre total de parties, Elo moyen, part des nulles, parties par jour, cadences et contrôles de temps les plus joués, évolution quotidienne. Il les écrit en JSON dans `/chess/analytics/dashboard`, en environ 1 min 30 pour les 26,7 millions de parties.
+Le [dashboard Streamlit](dashboard/app.py) s'ouvre sur [localhost:8501](http://localhost:8501). Il ne calcule rien lui-même : il lit de petits agrégats JSON que Spark écrit dans `/chess/analytics/dashboard`, via WebHDFS. Il est organisé en six pages. Après une modification de son code, reconstruisez son image avec `docker compose up -d --build dashboard`.
+
+| Page | Contenu | Source |
+|---|---|---|
+| Vue d'ensemble | parties, joueurs, Elo moyen et médian, résultats, distribution des Elo, activité par jour et par heure, cadences | `build_dashboard.py` |
+| Ouvertures | ouvertures les plus jouées, heatmap du taux de victoire des blancs par ouverture et niveau, classements, favorites des débutants et des experts | `build_dashboard.py` |
+| Niveau des joueurs | score réel contre score prévu par la formule Elo, victoires du moins bien classé, avantage des blancs, points Elo gagnés et perdus | `build_dashboard.py` |
+| Gestion du temps | défaites au temps par cadence et par niveau, durée des parties, consommation de la pendule, temps par coup | `build_dashboard.py`, `build_time_stats.py` |
+| Live & prédictions | partie Lichess TV en direct, pendules, cinq coups les plus probables, taux de réussite des prédictions | Kafka `lichess-predictions` |
+| Performance du cluster | stockage HDFS, durée des jobs Spark, comparaison 1 et 2 workers, messages Kafka | API du NameNode, de Spark History et Kafka |
+
+Les filtres de la barre latérale (cadences, niveau) s'appliquent aux pages Ouvertures, Niveau et Gestion du temps. Pour comparer les ouvertures, la page garde par défaut les parties équilibrées (moins de 100 points d'écart) et masque les cases de moins de 1 000 parties.
+
+Au démarrage, Docker Compose lance automatiquement les deux jobs. [build_dashboard.py](work/jobs/build_dashboard.py) lit toutes les colonnes sauf les coups et calcule les agrégats des trois premières pages. [build_time_stats.py](work/jobs/build_time_stats.py) lit ensuite les pendules dans `movetext` sur 2 % des parties tirées au hasard, car cette colonne est la plus lourde du dataset. Le dashboard s'ouvre sans attendre ce second job. Pour les relancer à la main :
 
 ```bash
 docker compose exec spark-master spark-submit /home/jovyan/work/jobs/build_dashboard.py
+docker compose exec spark-master spark-submit /home/jovyan/work/jobs/build_time_stats.py --fraction 0.02
 ```
 
-Le [dashboard Streamlit](dashboard/app.py) lit ces fichiers dans HDFS via WebHDFS et s'ouvre sur [localhost:8501](http://localhost:8501). Les fichiers Lichess suivent l'ordre chronologique : avec 19 fichiers, il couvre du 1er au 10 septembre, et la dernière journée, incomplète, apparaît en clair et est exclue de la moyenne par jour.
+Les fichiers Lichess suivent l'ordre chronologique : avec 19 fichiers, la période va du 1er au 10 septembre, et la dernière journée, incomplète, apparaît en clair et est exclue de la moyenne par jour. La page Live demande le profil `realtime` et le job `live_explorer.py` (section suivante). Pour remplir la comparaison 1 et 2 workers de la page Performance, relancez un job après `docker compose up -d --scale spark-worker=2`.
 
 ## Explorer live des parties Lichess TV
 
